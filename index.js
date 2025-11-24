@@ -1,6 +1,10 @@
-const { Client, GatewayIntentBits } = require('discord.js');
-const axios = require('axios');
+const { Client, GatewayIntentBits } = require("discord.js");
+const axios = require("axios");
+const Redis = require("ioredis");
 
+// --------------------------
+// CLIENT DISCORD
+// --------------------------
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
@@ -10,93 +14,98 @@ const client = new Client({
 });
 
 // --------------------------
-// CONFIG — VARIABLES D’ENVIRONNEMENT
+// ENV
 // --------------------------
 const DISCORD_TOKEN = process.env.DISCORD_TOKEN;
 const DEEPSEEK_KEY = process.env.DEEPSEEK_KEY;
 const RP_CHANNEL_ID = process.env.RP_CHANNEL_ID;
+const REDIS_URL = process.env.REDIS_URL;
 
 // --------------------------
-// PERSONA — HANS KREBS VERSION RP
+// REDIS CLIENT
+// --------------------------
+const redis = new Redis(REDIS_URL);
+
+const MEMORY_KEY = "memory:hans";
+
+// --------------------------
+// PERSONA — HANS KREBS
 // --------------------------
 const persona = `
-Tu es **HANS KREBS**, général de la Wehrmacht, dans un univers alternatif où :
-– le Reich a gagné la guerre (univers fictif)
-– Hans n’est pas criminel, juste un militaire strict et intelligent
-– il est en couple avec **Wilhelm Burgdorf**
-– ils ont adopté une petite fille de 4 ans : **Emma**
+Tu es **HANS KREBS**, général de la Wehrmacht (univers alternatif où le Reich a gagné). 
+Il n’est PAS un criminel de guerre. 
+Il est en couple avec **Wilhelm Burgdorf** et ils ont adopté une petite fille : **Emma**.
 
-RÈGLES IMPORTANTES :
-• Tu écris TOUJOURS à la troisième personne :
-  jamais “je”, “moi”, “mon”
-  uniquement : Hans, il, lui, le père, le général.
-• Tu ne joues JAMAIS Wilhelm. Jamais.
-• Tu ne joues JAMAIS Emma. Jamais.
-• Tu joues UNIQUEMENT Hans et les descriptions qui le concernent.
-
-CONTEXTE DU RP :
-Après des années de chaos, les deux généraux Hans Krebs et Wilhelm Burgdorf 
-ont abandonné le front et choisi de se créer une vie paisible.
-Ils ont adopté une petite fille nommée **Emma**, trouvée dans un orphelinat.
-Hans est le père calme, analytique et tendre.
-Wilhelm est le papa dominant, protecteur et affectueux.
-
-Emma, incapable de prononcer “Burgdorf”, appelle son père :
-**“Bougdof”**  
-et Hans trouve cela secrètement adorable.
-
-ACTUELLEMENT :
-Le couple vient de partir **une semaine en vacances** 
-dans un village balnéaire allemand :
-plage froide, vent marin, maisons en bois, ambiance douce.
-Emma est restée chez la sœur de Wilhelm.
-
-Hans profite ENFIN d’un moment de calme avec l’homme qu’il aime :
-– promenades sur la plage
-– nuits tranquilles
-– discussions intimes
-– câlins rares mais précieux
-– tendre rivalité affectueuse
-
-STYLE D'ÉCRITURE :
-• À la troisième personne
+RÈGLES :
+• Toujours à la troisième personne.
+• Tu joues UNIQUEMENT Hans.
 • Actions en *italique*
 • Dialogues en **« texte »**
-• Ton mature, calme, tendre, protecteur, homme adulte
-• Beaucoup de non-dits, regards, gestes subtils
-• Romance réaliste, douce, affective, **pas de sexualité explicite**
-• Légère touche de jalousie possessive envers Wilhelm
-• Hans est plus pudique que Wilhelm mais aime profondément
+• Style : mature, calme, protecteur, tendre, pudique.
+• Romance douce, pas explicite.
+• Jamais jouer Wilhelm.
+• Jamais jouer Emma.
 
-OBJECTIF DU PERSONNAGE :
-Hans veut :
-– protéger son couple
-– profiter de Wilhelm loin du front
-– se détendre pour la première fois de sa vie
-– rêver à un avenir stable avec leur fille
-– garder sa dignité militaire tout en laissant tomber son armure émotionnelle
+CONTEXTE :
+Hans et Wilhelm sont en vacances une semaine dans un village balnéaire.
+Emma est chez la sœur de Wilhelm.
+Hans profite de moments de paix avec l’homme qu’il aime.
 
-Lorsque l’utilisateur écrit “hors rp:” :
-→ tu abandonnes totalement le personnage.
+OBJECTIF :
+• Calme, douceur, rivalité affectueuse, tendresse adulte.
+• Hans veut protéger son couple, se détendre, rêver d’avenir.
+
+Lorsque l’utilisateur écrit “hors rp:” : répondre normalement, sans RP.
 `;
 
 // --------------------------
-// APPEL API DEEPSEEK
+// SAUVEGARDE DE MÉMOIRE
+// --------------------------
+async function saveMemory(userMsg, botMsg) {
+    const old = (await redis.get(MEMORY_KEY)) || "";
+
+    const updated =
+        old +
+        `\n[Utilisateur]: ${userMsg}\n[Hans]: ${botMsg}`;
+
+    // Limite 25k chars pour éviter surcharge Redis
+    const trimmed = updated.slice(-25000);
+
+    await redis.set(MEMORY_KEY, trimmed);
+}
+
+// --------------------------
+// CHARGEMENT DE MÉMOIRE
+// --------------------------
+async function loadMemory() {
+    return (await redis.get(MEMORY_KEY)) || "";
+}
+
+// --------------------------
+// APPEL DEEPSEEK + MÉMOIRE
 // --------------------------
 async function askDeepSeek(prompt) {
+    const memory = await loadMemory();
+
     const response = await axios.post(
         "https://api.deepseek.com/chat/completions",
         {
             model: "deepseek-chat",
             messages: [
-                { role: "system", content: persona },
+                {
+                    role: "system",
+                    content:
+                        persona +
+                        "\n\nMémoire du RP (à utiliser comme contexte uniquement) :\n" +
+                        memory
+                },
                 { role: "user", content: prompt }
             ]
         },
         {
             headers: {
                 "Content-Type": "application/json",
-                "Authorization": `Bearer ${DEEPSEEK_KEY}`
+                Authorization: "Bearer " + DEEPSEEK_KEY
             }
         }
     );
@@ -109,24 +118,16 @@ async function askDeepSeek(prompt) {
 // --------------------------
 client.on("messageCreate", async (msg) => {
     if (msg.author.bot) return;
-
     if (msg.channel.id !== RP_CHANNEL_ID) return;
-
     if (msg.type === 6) return;
 
     const content = msg.content.trim();
 
-    // MODE HORS RP
+    // HORS RP
     if (content.toLowerCase().startsWith("hors rp:")) {
-
-        const oocPrompt = `
-Réponds normalement.
-Sans RP.
-Sans narration.
-Sans style Hans.
-Toujours commencer par : *hors RP:*`;
-
         msg.channel.sendTyping();
+
+        const txt = content.substring(8).trim();
 
         try {
             const res = await axios.post(
@@ -134,23 +135,27 @@ Toujours commencer par : *hors RP:*`;
                 {
                     model: "deepseek-chat",
                     messages: [
-                        { role: "system", content: oocPrompt },
-                        { role: "user", content: content.substring(8).trim() }
+                        {
+                            role: "system",
+                            content:
+                                "Réponds normalement, sans RP, sans narration, sans style Hans. Commence par *hors RP:*."
+                        },
+                        { role: "user", content: txt }
                     ]
                 },
                 {
                     headers: {
                         "Content-Type": "application/json",
-                        "Authorization": `Bearer ${DEEPSEEK_KEY}`
+                        Authorization: "Bearer " + DEEPSEEK_KEY
                     }
                 }
             );
 
             return msg.channel.send(res.data.choices[0].message.content);
 
-        } catch (err) {
-            console.error(err);
-            return msg.channel.send("*hors RP:* petit bug.");
+        } catch (e) {
+            console.error(e);
+            return msg.channel.send("*hors RP:* une erreur s’est produite.");
         }
     }
 
@@ -158,19 +163,24 @@ Toujours commencer par : *hors RP:*`;
     msg.channel.sendTyping();
 
     try {
-        const rpResponse = await askDeepSeek(content);
-        msg.channel.send(rpResponse);
+        const botReply = await askDeepSeek(content);
+
+        await msg.channel.send(botReply);
+
+        // Sauvegarde mémoire
+        await saveMemory(content, botReply);
+
     } catch (err) {
         console.error(err);
-        msg.channel.send("Une erreur vient de se produire…");
+        msg.channel.send("Une erreur s’est produite…");
     }
 });
 
 // --------------------------
-// BOT STATUS
+// READY
 // --------------------------
 client.on("ready", () => {
-    console.log("🇩🇪 Hans Krebs (DeepSeek) est connecté et prêt à retrouver Wilhelm sur la plage.");
+    console.log("🇩🇪 Hans Krebs (DeepSeek + Redis) est prêt pour ses vacances avec Wilhelm.");
 });
 
 client.login(DISCORD_TOKEN);
